@@ -1,121 +1,123 @@
 defmodule HomeSolar.SolarEdge.ApiClient do
+  @moduledoc """
+  Client for the SolarEdge Monitoring API V2. Every call costs one API credit,
+  and the free tier allows 2000 credits per month.
+  """
   use Retry
 
   alias HomeSolar.SolarEdge.EnergyValue
   alias HomeSolar.SolarEdge.EnergyDayValue
   alias HomeSolar.SolarEdge.TelemetryValue
+  alias HomeSolar.SolarEdge.TokenStore
 
-  @spec get_quarter_energy_data(Date.t(), Date.t()) :: [%EnergyValue{}]
-  def get_quarter_energy_data(start_date, end_date) do
-    HTTPoison.start()
-
-    query_params = %{
-      api_key: api_key(),
-      startDate: Date.to_string(start_date),
-      endDate: Date.to_string(end_date),
-      timeUnit: "QUARTER_OF_AN_HOUR"
-    }
-
-    {:ok, response} = call(energy_uri(query_params))
-
-    if response.status_code != 200 do
-      HomeBot.Bot.notify_users("Error calling SolarEdge API. Response: ")
-      HomeBot.Bot.notify_users(response.body)
-    end
-
-    Jason.decode!(response.body, keys: :atoms)
-    |> Map.get(:energy, %{})
-    |> Map.get(:values, [])
+  @spec get_quarter_energy_data(DateTime.t(), DateTime.t()) :: [%EnergyValue{}]
+  def get_quarter_energy_data(from, to) do
+    get!("/energy", resolution: "QUARTER_HOUR", unit: "WH", from: instant(from), to: instant(to))
+    |> Map.fetch!("values")
     |> Enum.map(&to_energy_value/1)
   end
 
-  @spec get_daily_energy_data(Date.t(), Date.t()) :: [%EnergyDayValue{}]
-  def get_daily_energy_data(start_date, end_date) do
-    HTTPoison.start()
-
-    query_params = %{
-      api_key: api_key(),
-      startDate: Date.to_string(start_date),
-      endDate: Date.to_string(end_date),
-      timeUnit: "DAY"
-    }
-
-    {:ok, response} = call(energy_uri(query_params))
-
-    Jason.decode!(response.body, keys: :atoms)
-    |> Map.get(:energy, %{})
-    |> Map.get(:values, [])
+  @spec get_daily_energy_data(DateTime.t(), DateTime.t()) :: [%EnergyDayValue{}]
+  def get_daily_energy_data(from, to) do
+    get!("/energy", resolution: "DAY", unit: "WH", from: instant(from), to: instant(to))
+    |> Map.fetch!("values")
     |> Enum.map(&to_energy_day_value/1)
   end
 
-  @spec get_telemetry_data(NaiveDateTime.t(), NaiveDateTime.t()) :: [%TelemetryValue{}]
-  def get_telemetry_data(start_time, end_time) do
-    HTTPoison.start()
-
-    query_params = %{
-      api_key: api_key(),
-      startTime: Calendar.strftime(start_time, "%Y-%m-%d %H:%M:%S"),
-      endTime: Calendar.strftime(end_time, "%Y-%m-%d %H:%M:%S")
-    }
-
-    {:ok, response} = call(telemetry_uri(query_params))
-
-    Jason.decode!(response.body, keys: :atoms)
-    |> Map.get(:data, %{})
-    |> Map.get(:telemetries, [])
-    |> Enum.map(&to_telemetry_value/1)
+  @spec get_telemetry_data(DateTime.t(), DateTime.t()) :: [%TelemetryValue{}]
+  def get_telemetry_data(from, to) do
+    get!("/inverters/telemetry", resolution: "QUARTER_HOUR", from: instant(from), to: instant(to))
+    |> Map.fetch!("inverters")
+    |> Map.fetch!(inverter_serial_number())
+    |> to_telemetry_values()
   end
 
   defp to_energy_value(record) do
-    %EnergyValue{timestamp: convert_timestamp(record[:date]), value: record[:value]}
+    %EnergyValue{timestamp: convert_timestamp(record["timestamp"]), value: record["value"]}
   end
 
   defp to_energy_day_value(record) do
-    %EnergyDayValue{date: convert_date(record[:date]), value: record[:value]}
+    %EnergyDayValue{date: convert_date(record["timestamp"]), value: record["value"]}
   end
 
-  defp to_telemetry_value(record) do
-    %TelemetryValue{
-      timestamp: convert_timestamp(record[:date]),
-      current_power: record[:totalActivePower],
-      ac_voltage: record[:L1Data][:acVoltage],
-      inverter_mode: record[:inverterMode]
-    }
+  defp to_telemetry_values(inverter) do
+    voltages = Map.new(inverter["voltage"]["values"], &{&1["timestamp"], &1["value"]})
+
+    Enum.map(inverter["power"]["values"], fn record ->
+      %TelemetryValue{
+        timestamp: convert_timestamp(record["timestamp"]),
+        current_power: record["value"],
+        ac_voltage: voltages[record["timestamp"]],
+        # The V2 API no longer reports the inverter mode
+        inverter_mode: nil
+      }
+    end)
   end
 
+  # The API returns timestamps with an offset, which are stored as local time
   defp convert_timestamp(timestamp) do
-    timezone = Timex.Timezone.get("Europe/Amsterdam")
+    {:ok, datetime, _offset} = DateTime.from_iso8601(timestamp)
 
+    datetime
+    |> Timex.Timezone.convert("Europe/Amsterdam")
+    |> DateTime.to_naive()
+  end
+
+  defp convert_date(timestamp) do
     timestamp
-    |> Timex.parse!("{ISOdate} {ISOtime}")
-    |> Timex.Timezone.convert(timezone)
-    |> Timex.to_naive_datetime()
+    |> convert_timestamp()
+    |> NaiveDateTime.to_date()
   end
 
-  defp convert_date(date) do
-    date
-    |> Timex.parse!("{ISOdate} {ISOtime}")
-    |> Timex.to_date()
+  # The API only accepts UTC instants, like 2026-12-07T06:00:00Z
+  defp instant(datetime) do
+    datetime
+    |> Timex.Timezone.convert("Etc/UTC")
+    |> DateTime.truncate(:second)
+    |> DateTime.to_iso8601()
   end
 
-  defp host, do: "https://monitoringapi.solaredge.com"
+  defp host, do: "https://monitoringapi.solaredge.com/v2"
   defp site_id, do: "2549602"
   defp inverter_serial_number, do: "7403C8B5-F4"
-  defp api_key, do: Application.fetch_env!(:home_bot, :solar_edge_api_key)
 
-  defp energy_uri(params), do: "#{host()}/site/#{site_id()}/energy?#{URI.encode_query(params)}"
+  defp get!(path, params) do
+    uri = "#{host()}/sites/#{site_id()}#{path}?#{URI.encode_query(params)}"
 
-  defp telemetry_uri(params),
-    do:
-      "#{host()}/equipment/#{site_id()}/#{inverter_serial_number()}/data?#{URI.encode_query(params)}"
+    case call(uri) do
+      {:ok, %HTTPoison.Response{status_code: 200, body: body}} ->
+        Jason.decode!(body)
+
+      {:ok, %HTTPoison.Response{status_code: 401, body: body}} ->
+        TokenStore.invalidate()
+        raise "SolarEdge API call #{path} was not authorized (HTTP 401): #{body}"
+
+      {:ok, %HTTPoison.Response{status_code: status_code, body: body}} ->
+        raise "SolarEdge API call #{path} failed with HTTP #{status_code}: #{body}"
+
+      {:error, error} ->
+        raise "SolarEdge API call #{path} failed: #{inspect(error)}"
+    end
+  end
 
   defp call(uri) do
+    HTTPoison.start()
+
+    headers = [{"Accept", "application/json"}, {"Authorization", "Bearer #{access_token!()}"}]
+
     retry with: constant_backoff(1000) |> Stream.take(10) do
-      HTTPoison.get(uri, recv_timeout: 15000)
+      HTTPoison.get(uri, headers, recv_timeout: 15000)
     after
       result -> result
     else
       error -> error
+    end
+  end
+
+  defp access_token! do
+    case TokenStore.access_token() do
+      {:ok, access_token} -> access_token
+      {:error, reason} -> raise reason
     end
   end
 end

@@ -32,6 +32,7 @@ defmodule HomeBot do
 
     children = [
       HomeBot.Bot,
+      HomeSolar.SolarEdge.TokenStore,
       HomeBot.Scheduler,
       {Phoenix.PubSub, [name: HomeWeb.PubSub, adapter: Phoenix.PubSub.PG2]},
       HomeLight.HomeLightSupervisor,

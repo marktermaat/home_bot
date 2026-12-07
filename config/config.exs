@@ -35,7 +35,9 @@ config :home_bot,
   rss_router_host: "FILL IN",
   rss_router_api_token: "SECRET",
   healthchecks_host: "FILL IN",
-  solar_edge_api_key: "FILL IN",
+  solar_edge_client_id: "FILL IN",
+  solar_edge_client_secret: "FILL IN",
+  solar_edge_refresh_token: "FILL IN",
   mqtt_client_id: "HomeBot",
   mqtt_host: "localhost",
   mqtt_port: 1883
@@ -53,9 +55,10 @@ config :home_bot, HomeBot.Scheduler,
   jobs: [
     {"0 */4 * * * *", {HomeBot.Monitoring, :run_monitoring_job, []}},
     {"0 5 * * * *", {HomeBot.Monitoring, :run_daily_energy_monitoring, []}},
-    {"*/15 * * * *", {HomeSolar.SolarEdge.GetSolarEdgeQuarterDataJob, :run, []}},
-    {"5 2 * * * *", {HomeSolar.SolarEdge.GetSolarEdgeDailyDataJob, :run, []}},
-    {"0 * * * *", {HomeSolar.SolarEdge.GetSolarEdgeTelemetryDataJob, :run, []}},
+    # SolarEdge jobs use about 1500 of the 2000 API credits per month
+    {"5 * * * *", {HomeSolar.SolarEdge.GetSolarEdgeQuarterDataJob, :run, []}},
+    {"15 2 * * *", {HomeSolar.SolarEdge.GetSolarEdgeDailyDataJob, :run, []}},
+    {"10 * * * *", {HomeSolar.SolarEdge.GetSolarEdgeTelemetryDataJob, :run, []}},
     {"*/30 * * * *", {HomeWeather.Jobs, :get_hourly_weather_data, []}}
   ]
 
